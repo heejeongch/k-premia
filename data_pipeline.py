@@ -113,7 +113,7 @@ class UpbitDataPipeline:
         """
         cur = self.db_conn.cursor()
 
-        # 1️⃣ 환율 데이터 (Naver Finance API)
+        # 환율 데이터 (Naver Finance API)
         url = "https://api.manana.kr/exchange/rate/USD/KRW.json"
         try:
             async with self.session.get(url) as resp:
@@ -127,7 +127,7 @@ class UpbitDataPipeline:
             logger.error(f"환율 데이터 수집 실패: {e}")
             return
 
-        # 2️⃣ Upbit KRW-USDT 일봉 가져오기
+        # Upbit KRW-USDT 일봉 가져오기
         cur.execute("""
             SELECT timestamp, close FROM candles_1d
             WHERE market='KRW-USDT'
@@ -138,13 +138,13 @@ class UpbitDataPipeline:
             logger.warning("KRW-USDT 일봉 없음 → 김프 업데이트 스킵")
             return
 
-        # 3️⃣ 김치프리미엄 계산
+        # 김치프리미엄 계산
         updates = []
         for ts, close in rows:
             premium = round((float(close) / rate - 1.0) * 100.0, 3)
             updates.append((premium, ts))
 
-        # 4️⃣ 트랜잭션으로 일괄 UPDATE (ACID)
+        # 트랜잭션으로 일괄 UPDATE (ACID)
         cur.execute("BEGIN IMMEDIATE")
         cur.executemany("""
             UPDATE candles_1d
@@ -196,7 +196,7 @@ class UpbitDataPipeline:
             end_1d = batch[-1].timestamp - timedelta(days=1)
             await asyncio.sleep(0.05)
 
-        # ✅ 김치프리미엄 업데이트 (UPDATE only)
+        # 김치프리미엄 업데이트 (UPDATE only)
         await self._update_kimchi_premium()
 
         df15 = pd.DataFrame([asdict(c) for c in all_15m])
