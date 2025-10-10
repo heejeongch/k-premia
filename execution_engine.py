@@ -3,7 +3,7 @@ from datetime import datetime
 from typing import Dict, Any, Tuple
 from config import Config
 from models import OrderResult
-import jwt
+import jwt  # PyJWT가 설치되어 있어야 함
 import uuid
 import hashlib
 
@@ -33,6 +33,11 @@ class UpbitExecutionEngine:
         access_key = self.access_key
         secret_key = self.secret_key
 
+        if not access_key or not secret_key:
+            raise ValueError("Upbit API 키가 설정되지 않았습니다. 환경변수를 확인하세요.")
+
+        secret_key = str(secret_key)  # secret_key를 문자열로 강제 변환
+
         query_hash = hashlib.sha512(
             "&".join([f"{k}={v}" for k, v in sorted(params.items())]).encode()
         ).hexdigest()
@@ -42,7 +47,9 @@ class UpbitExecutionEngine:
             'query_hash': query_hash,
             'query_hash_alg': 'SHA512',
         }
-        jwt_token = jwt.encode(payload, secret_key)
+        jwt_token = jwt.encode(payload, secret_key, algorithm="HS256")
+        if isinstance(jwt_token, bytes):
+            jwt_token = jwt_token.decode("utf-8")
         headers = {
             'Authorization': f'Bearer {jwt_token}',
             'Content-Type': 'application/json'
