@@ -19,6 +19,7 @@ class OrderResult:
     filled_price: float
     fee: float
     timestamp: datetime
+    slippage: float = 0.0  # 슬리피지 필드 추가
 
 class OrderSide(Enum):
     BUY = "bid"

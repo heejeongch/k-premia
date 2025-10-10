@@ -30,6 +30,7 @@ class Config:
     MIN_ORDER_SIZE = 5000            # 최소 주문
     MAKER_FEE = 0.0005               # 메이커 수수료 (0.05%)
     TAKER_FEE = 0.0007               # 테이커 수수료 (0.07%)
+    MAX_SLIPPAGE_PCT = 0.001         # 주문 허용 슬리피지 (비율, 예시: 0.1%)
 
     # Database -> SQLite 경로임
     DB_PATH = os.getenv("DB_PATH", "trading_data.db")

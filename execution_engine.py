@@ -1,6 +1,6 @@
 import aiohttp
 from datetime import datetime
-from typing import Dict, Any
+from typing import Dict, Any, Tuple
 from config import Config
 from models import OrderResult
 import jwt
@@ -49,71 +49,48 @@ class UpbitExecutionEngine:
         }
         return headers
 
-    async def execute_order(self, action: Dict[str, Any]) -> OrderResult:
-        side = action.get('action')
-        size_ratio = action.get('size', 0.1)
-        market = "KRW-USDT"
-
-        # 1. 잔고 조회 (Upbit API)
+    async def get_balances(self) -> Tuple[float, float]:
         url_balance = f"{self.base_url}/accounts"
         headers = self._make_auth_headers({})
         async with self.session.get(url_balance, headers=headers) as resp:
             if resp.status != 200:
-                return OrderResult(
-                    order_id="",
-                    status="error",
-                    filled_amount=0,
-                    filled_price=0,
-                    fee=0,
-                    timestamp=datetime.now()
-                )
+                return 0.0, 0.0
             balances = await resp.json()
-            krw_balance = 0
-            usdt_balance = 0
+            krw_balance = 0.0
+            usdt_balance = 0.0
             for b in balances:
                 if b["currency"] == "KRW":
                     krw_balance = float(b["balance"])
                 if b["currency"] == "USDT":
                     usdt_balance = float(b["balance"])
+            return krw_balance, usdt_balance
 
-        # 2. 주문량 계산
+    def calculate_order_volume(self, side: str, size_ratio: float, krw_balance: float, usdt_balance: float) -> Tuple[float, str]:
         if side == "buy":
-            # KRW로 USDT 매수
             order_krw = krw_balance * size_ratio
             if order_krw < Config.MIN_ORDER_SIZE:
-                return OrderResult(
-                    order_id="",
-                    status="insufficient_balance",
-                    filled_amount=0,
-                    filled_price=0,
-                    fee=0,
-                    timestamp=datetime.now()
-                )
+                return 0.0, "insufficient_balance"
             volume = round(order_krw, 2)
         elif side == "sell":
-            # USDT 매도
             order_usdt = usdt_balance * size_ratio
             if order_usdt < 0.0001:
-                return OrderResult(
-                    order_id="",
-                    status="insufficient_balance",
-                    filled_amount=0,
-                    filled_price=0,
-                    fee=0,
-                    timestamp=datetime.now()
-                )
+                return 0.0, "insufficient_balance"
             volume = round(order_usdt, 6)
         else:
-            return OrderResult(
-                order_id="",
-                status="invalid_action",
-                filled_amount=0,
-                filled_price=0,
-                fee=0,
-                timestamp=datetime.now()
-            )
+            return 0.0, "invalid_action"
+        return volume, "ok"
 
-        # 3. 주문 실행 (시장가)
+    async def get_market_price(self, market="KRW-USDT") -> float:
+        url = f"{self.base_url}/ticker"
+        params = {"markets": market}
+        async with self.session.get(url, params=params) as resp:
+            if resp.status != 200:
+                return 0.0
+            data = await resp.json()
+            return float(data[0]["trade_price"])
+
+    async def place_order(self, side: str, volume: float) -> Dict[str, Any]:
+        market = "KRW-USDT"
         params = {
             "market": market,
             "side": "bid" if side == "buy" else "ask",
@@ -121,35 +98,78 @@ class UpbitExecutionEngine:
             "volume": str(volume) if side == "sell" else None,
             "price": str(volume) if side == "buy" else None,
         }
-        # Upbit API는 매수시 price, 매도시 volume 필수
         if side == "buy":
             params.pop("volume")
         else:
             params.pop("price")
-
         headers = self._make_auth_headers(params)
         url_order = f"{self.base_url}/orders"
         async with self.session.post(url_order, headers=headers, json=params) as resp:
             result = await resp.json()
-            if resp.status != 201:
-                return OrderResult(
-                    order_id=result.get("uuid", ""),
-                    status="error",
-                    filled_amount=0,
-                    filled_price=0,
-                    fee=0,
-                    timestamp=datetime.now()
-                )
-            # 체결 결과 파싱
-            order_id = result.get("uuid", "")
-            filled_amount = float(result.get("volume", 0))
-            filled_price = float(result.get("price", 0))
-            fee = self._calc_fee(filled_amount, filled_price, taker=True)
+            return {"status": resp.status, "result": result}
+
+    async def execute_order(self, action: Dict[str, Any]) -> OrderResult:
+        side = action.get('action')
+        size_ratio = action.get('size', 0.1)
+        market = "KRW-USDT"
+
+        # 1. 잔고 조회
+        krw_balance, usdt_balance = await self.get_balances()
+        # 2. 주문량 계산
+        volume, status = self.calculate_order_volume(side, size_ratio, krw_balance, usdt_balance)
+        if status != "ok":
+            return OrderResult(
+                order_id="",
+                status=status,
+                filled_amount=0,
+                filled_price=0,
+                fee=0,
+                timestamp=datetime.now(),
+                slippage=0.0
+            )
+
+        # 3. 주문 전 시장가 조회 (슬리피지 계산용)
+        pre_price = await self.get_market_price(market)
+
+        # 4. 주문 실행
+        order_resp = await self.place_order(side, volume)
+        resp_status = order_resp["status"]
+        result = order_resp["result"]
+        if resp_status != 201:
+            return OrderResult(
+                order_id=result.get("uuid", ""),
+                status="error",
+                filled_amount=0,
+                filled_price=0,
+                fee=0,
+                timestamp=datetime.now(),
+                slippage=0.0
+            )
+        order_id = result.get("uuid", "")
+        filled_amount = float(result.get("volume", 0))
+        filled_price = float(result.get("price", 0))
+        fee = self._calc_fee(filled_amount, filled_price, taker=True)
+
+        # 5. 슬리피지 계산 및 체크 (비율 기준)
+        slippage = filled_price - pre_price
+        slippage_pct = abs(slippage) / pre_price if pre_price > 0 else 0.0
+        if slippage_pct > Config.MAX_SLIPPAGE_PCT:
             return OrderResult(
                 order_id=order_id,
-                status="filled",
+                status="slippage_exceeded",
                 filled_amount=filled_amount,
                 filled_price=filled_price,
                 fee=fee,
-                timestamp=datetime.now()
+                timestamp=datetime.now(),
+                slippage=slippage
             )
+
+        return OrderResult(
+            order_id=order_id,
+            status="filled",
+            filled_amount=filled_amount,
+            filled_price=filled_price,
+            fee=fee,
+            timestamp=datetime.now(),
+            slippage=slippage
+        )
